@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  Check, CheckCircle2, GripVertical, ListChecks, MoreHorizontal, Plus,
+  Check, CheckCircle2, GripVertical, ListChecks, MoreHorizontal, Pencil, Plus,
   Search, Settings2, StickyNote, Trash2, Upload, Download, Wrench, X
 } from 'lucide-react'
 import './styles.css'
+import './readable.css'
 
 const starterTasks = [
   {
@@ -57,13 +58,37 @@ const starterTasks = [
 ]
 
 const makeId = () => `${Date.now()}-${Math.random().toString(16).slice(2)}`
+const normalizeCategories = values => [...new Set(values.filter(value => typeof value === 'string').map(value => value.trim()).filter(Boolean))]
+const normalizeTaskTimestamps = tasks => tasks.map(task => (
+  !task.updatedAt && typeof task.updated === 'string' && ['just now', 'lige nu'].includes(task.updated.toLowerCase())
+    ? { ...task, updatedAt: new Date().toISOString() }
+    : task
+))
+const formatTaskUpdated = task => {
+  if (!task.updatedAt) return task.updated || '—'
+  const date = new Date(task.updatedAt)
+  return Number.isNaN(date.getTime())
+    ? task.updated || '—'
+    : date.toLocaleDateString('da-DK', { day: 'numeric', month: 'short' })
+}
 
 function App() {
   const [tasks, setTasks] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('workshop-tasks')) || starterTasks } catch { return starterTasks }
+    try {
+      const saved = JSON.parse(localStorage.getItem('workshop-tasks'))
+      return Array.isArray(saved) ? normalizeTaskTimestamps(saved) : starterTasks
+    } catch { return starterTasks }
   })
   const [notes, setNotes] = useState(() => {
     try { return JSON.parse(localStorage.getItem('workshop-notes')) || [] } catch { return [] }
+  })
+  const [categories, setCategories] = useState(() => {
+    let savedCategories = []
+    try {
+      const saved = JSON.parse(localStorage.getItem('workshop-categories'))
+      if (Array.isArray(saved)) savedCategories = saved
+    } catch {}
+    return normalizeCategories([...savedCategories, ...tasks.map(task => task.category)])
   })
   const [activeSection, setActiveSection] = useState('workplans')
   const [noteDraft, setNoteDraft] = useState('')
@@ -71,7 +96,11 @@ function App() {
   const [selectedId, setSelectedId] = useState(() => tasks[0]?.id || 'alignment')
   const [query, setQuery] = useState('')
   const [isAdding, setIsAdding] = useState(false)
-  const [newTask, setNewTask] = useState({ title: '', category: 'General' })
+  const [isManagingCategories, setIsManagingCategories] = useState(false)
+  const [categoryDraft, setCategoryDraft] = useState('')
+  const [newTask, setNewTask] = useState({ title: '', category: categories[0] || 'Generelt' })
+  const [editingTitleId, setEditingTitleId] = useState(null)
+  const [titleDraft, setTitleDraft] = useState('')
   const [editingStep, setEditingStep] = useState(null)
   const [draggedStepId, setDraggedStepId] = useState(null)
   const [dropTarget, setDropTarget] = useState(null)
@@ -83,12 +112,13 @@ function App() {
   useEffect(() => {
     localStorage.setItem('workshop-tasks', JSON.stringify(tasks))
     localStorage.setItem('workshop-notes', JSON.stringify(notes))
+    localStorage.setItem('workshop-categories', JSON.stringify(categories))
     if (!fileHandle.current) return
     setSaveStatus('Gemmer...')
     const timer = setTimeout(async () => {
       try {
         const writable = await fileHandle.current.createWritable()
-        await writable.write(JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), tasks, notes }, null, 2))
+        await writable.write(JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), tasks, notes, categories }, null, 2))
         await writable.close()
         setSaveStatus('Gemt i fil')
       } catch {
@@ -96,9 +126,9 @@ function App() {
       }
     }, 700)
     return () => clearTimeout(timer)
-  }, [tasks, notes])
+  }, [tasks, notes, categories])
 
-  const fileData = () => JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), tasks, notes }, null, 2)
+  const fileData = () => JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), tasks, notes, categories }, null, 2)
   const downloadJson = (content, name = 'bil-arbejdsplaner.json') => {
     const url = URL.createObjectURL(new Blob([content], { type: 'application/json' }))
     const link = document.createElement('a')
@@ -134,8 +164,12 @@ function App() {
     try {
       const data = JSON.parse(await file.text())
       if (!Array.isArray(data.tasks)) throw new Error('Invalid workplan file')
-      setTasks(data.tasks)
+      setTasks(normalizeTaskTimestamps(data.tasks))
       if (Array.isArray(data.notes)) setNotes(data.notes)
+      setCategories(normalizeCategories([
+        ...(Array.isArray(data.categories) ? data.categories : []),
+        ...data.tasks.map(task => task.category)
+      ]))
       setSelectedId(data.tasks[0]?.id || '')
       setStorageFileName(file.name)
       setSaveStatus('Importeret')
@@ -151,7 +185,7 @@ function App() {
   const completed = selected?.steps.filter(step => step.done).length || 0
   const progress = selected?.steps.length ? Math.round((completed / selected.steps.length) * 100) : 0
 
-  const updateSelected = (change) => setTasks(current => current.map(task => task.id === selected.id ? { ...task, ...change, updated: 'Just now' } : task))
+  const updateSelected = (change) => setTasks(current => current.map(task => task.id === selected.id ? { ...task, ...change, updatedAt: new Date().toISOString() } : task))
   const toggleStep = id => updateSelected({ steps: selected.steps.map(step => step.id === id ? { ...step, done: !step.done } : step) })
   const resetChecked = () => updateSelected({ steps: selected.steps.map(step => ({ ...step, done: false })) })
   const deleteStep = id => updateSelected({ steps: selected.steps.filter(step => step.id !== id) })
@@ -174,17 +208,31 @@ function App() {
       const [movedStep] = steps.splice(sourceIndex, 1)
       const adjustedTargetIndex = steps.findIndex(step => step.id === targetId)
       steps.splice(adjustedTargetIndex + (position === 'after' ? 1 : 0), 0, movedStep)
-      return { ...task, steps, updated: 'Just now' }
+      return { ...task, steps, updatedAt: new Date().toISOString() }
     }))
   }
   const saveTask = (event) => {
     event.preventDefault()
     if (!newTask.title.trim()) return
-    const task = { id: makeId(), title: newTask.title.trim(), category: newTask.category || 'Generelt', description: 'Tilføj en kort beskrivelse af denne arbejdsplan.', time: '—', updated: 'Lige nu', steps: [] }
+    const task = { id: makeId(), title: newTask.title.trim(), category: newTask.category || categories[0] || 'Generelt', description: 'Tilføj en kort beskrivelse af denne arbejdsplan.', time: '—', updatedAt: new Date().toISOString(), steps: [] }
     setTasks(current => [task, ...current])
     setSelectedId(task.id)
-    setNewTask({ title: '', category: 'General' })
+    setNewTask({ title: '', category: categories[0] || 'Generelt' })
     setIsAdding(false)
+  }
+  const addCategory = event => {
+    event.preventDefault()
+    const name = categoryDraft.trim()
+    if (!name || categories.some(category => category.toLowerCase() === name.toLowerCase())) return
+    setCategories(current => normalizeCategories([...current, name]))
+    setCategoryDraft('')
+  }
+  const deleteCategory = category => setCategories(current => current.filter(item => item !== category))
+  const saveTitle = () => {
+    const title = titleDraft.trim()
+    if (!editingTitleId || !title) return
+    setTasks(current => current.map(task => task.id === editingTitleId ? { ...task, title, updatedAt: new Date().toISOString() } : task))
+    setEditingTitleId(null)
   }
   const deleteTask = () => {
     if (tasks.length === 1) return
@@ -218,7 +266,7 @@ function App() {
               const taskDone = task.steps.filter(step => step.done).length
               return <button key={task.id} className={selectedId === task.id ? 'task-card selected' : 'task-card'} onClick={() => setSelectedId(task.id)}>
                 <div className="task-card-top"><span className="task-category">{task.category}</span><MoreHorizontal size={17} /></div>
-                <strong>{task.title}</strong><span className="task-meta">{taskDone}/{task.steps.length} steps · {task.updated}</span>
+                <strong>{task.title}</strong><span className="task-meta">{taskDone}/{task.steps.length} steps · {formatTaskUpdated(task)}</span>
                 <div className="mini-progress"><span style={{ width: `${task.steps.length ? (taskDone / task.steps.length) * 100 : 0}%` }} /></div>
               </button>
             })}
@@ -234,7 +282,7 @@ function App() {
               <input ref={importInput} type="file" accept=".json,application/json" onChange={importJson} hidden />
             </div>
           </div>
-          <div className="sidebar-footer"><button><Settings2 size={17} /> Indstillinger</button><span>v0.1 prototype</span></div>
+          <div className="sidebar-footer"><button onClick={() => setIsManagingCategories(true)}><Settings2 size={17} /> Kategorier</button><span>v0.1 prototype</span></div>
         </aside>
 
         <section className="content">
@@ -255,13 +303,13 @@ function App() {
               {notes.length > 0 && filteredNotes.length === 0 && <div className="empty-search">Ingen noter matcher din søgning.</div>}
             </div>
           </div> : <div className="content-inner">
-            <div className="breadcrumb"><span>Arbejdsplaner</span><span>/</span><strong>{selected.category}</strong></div>
-            <div className="hero-row"><div><div className="title-line"><h2>{selected.title}</h2><button className="icon-button subtle" aria-label="Flere muligheder"><MoreHorizontal size={21} /></button></div><p className="description">{selected.description}</p></div><button className="delete-task" onClick={deleteTask}><Trash2 size={16} /> Slet opgave</button></div>
+            <div className="breadcrumb"><span>Arbejdsplaner</span><span>/</span><select className="category-select" aria-label="Arbejdsplanens kategori" value={selected.category} onChange={event => updateSelected({ category: event.target.value })}>{categories.map(category => <option key={category} value={category}>{category}</option>)}</select><button className="category-manage-button" aria-label="Administrér kategorier" title="Administrér kategorier" onClick={() => setIsManagingCategories(true)}><Settings2 size={14} /></button></div>
+            <div className="hero-row"><div><div className="title-line">{editingTitleId === selected.id ? <><input autoFocus className="title-edit" aria-label="Arbejdsplanens titel" value={titleDraft} onChange={event => setTitleDraft(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); saveTitle() } if (event.key === 'Escape') setEditingTitleId(null) }} /><button className="title-edit-button confirm" aria-label="Gem titel" onClick={saveTitle}><Check size={17} /></button><button className="title-edit-button" aria-label="Annullér redigering" onClick={() => setEditingTitleId(null)}><X size={17} /></button></> : <><h2>{selected.title}</h2><button className="title-edit-button" aria-label="Redigér titel" onClick={() => { setTitleDraft(selected.title); setEditingTitleId(selected.id) }}><Pencil size={17} /></button></>}</div><p className="description">{selected.description}</p></div><button className="delete-task" onClick={deleteTask}><Trash2 size={16} /> Slet opgave</button></div>
             <div className="progress-card"><div className="progress-info"><div><span className="eyebrow">Arbejdsplanens status</span><strong>{completed} af {selected.steps.length} gennemført</strong></div><span className="progress-percent">{progress}%</span></div><div className="progress-track"><span style={{ width: `${progress}%` }} /></div></div>
             <div className="steps-header"><div><h3>Trinplan</h3><p>Følg punkterne i rækkefølge. Du kan tilføje noter til hvert trin.</p></div><div className="step-actions"><button className="outline-button" onClick={resetChecked} disabled={completed === 0}><Check size={16} /> Nulstil markerede</button><button className="outline-button" onClick={addStep}><Plus size={17} /> Tilføj trin</button></div></div>
             <div className="steps-list">
               {selected.steps.length === 0 && <div className="empty-steps"><ListChecks size={30} /><strong>Din plan er tom</strong><span>Tilføj det første trin for at opbygge arbejdsplanen.</span><button className="add-button" onClick={addStep}><Plus size={17} /> Tilføj første trin</button></div>}
-              {selected.steps.map((step, index) => <div className={`step-row${step.done ? ' done' : ''}${dropTarget?.id === step.id ? ` drop-${dropTarget.position}` : ''}`} key={step.id} onDoubleClick={() => setEditingStep(step.id)} onDragOver={event => {
+              {selected.steps.map((step, index) => <div className={`step-row${step.done ? ' done' : ''}${dropTarget?.id === step.id ? ` drop-${dropTarget.position}` : ''}`} key={step.id} onDragOver={event => {
                 if (!draggedStepId || draggedStepId === step.id) return
                 event.preventDefault()
                 event.dataTransfer.dropEffect = 'move'
@@ -280,14 +328,15 @@ function App() {
                   event.dataTransfer.effectAllowed = 'move'
                   event.dataTransfer.setData('text/plain', step.id)
                   setDraggedStepId(step.id)
-                }} onDragEnd={() => { setDraggedStepId(null); setDropTarget(null) }} aria-label={`Drag to reorder step ${index + 1}`}><GripVertical size={18} /></div><button className={step.done ? 'check checked' : 'check'} aria-label={`Mark step ${index + 1} ${step.done ? 'incomplete' : 'complete'}`} onClick={() => toggleStep(step.id)}>{step.done && <Check size={14} strokeWidth={3} />}</button><div className="step-body"><div className="step-main"><span className="step-number">{String(index + 1).padStart(2, '0')}</span>{editingStep === step.id ? <input autoFocus className="step-edit" value={step.text} onChange={event => updateSelected({ steps: selected.steps.map(item => item.id === step.id ? { ...item, text: event.target.value } : item) })} onBlur={() => setEditingStep(current => current === step.id ? null : current)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addStepBelow(step.id) } }} /> : <button className="step-text">{step.text}</button>}<button className="step-delete" onClick={() => deleteStep(step.id)} aria-label="Delete step"><X size={16} /></button></div>{step.note && <div className="step-note">{step.note}</div>}</div>
+                }} onDragEnd={() => { setDraggedStepId(null); setDropTarget(null) }} aria-label={`Drag to reorder step ${index + 1}`}><GripVertical size={18} /></div><button className={step.done ? 'check checked' : 'check'} aria-label={`Mark step ${index + 1} ${step.done ? 'incomplete' : 'complete'}`} onClick={() => toggleStep(step.id)}>{step.done && <Check size={14} strokeWidth={3} />}</button><div className="step-body"><div className="step-main"><span className="step-number">{String(index + 1).padStart(2, '0')}</span>{editingStep === step.id ? <input autoFocus className="step-edit" value={step.text} onChange={event => updateSelected({ steps: selected.steps.map(item => item.id === step.id ? { ...item, text: event.target.value } : item) })} onBlur={() => setEditingStep(current => current === step.id ? null : current)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addStepBelow(step.id) } }} /> : <button className="step-text" onClick={() => setEditingStep(step.id)}>{step.text}</button>}<button className="step-delete" onClick={() => deleteStep(step.id)} aria-label="Delete step"><X size={16} /></button></div>{step.note && <div className="step-note">{step.note}</div>}</div>
               </div>)}
             </div>
-            <div className="tip"><CheckCircle2 size={18} /><span><strong>Tip:</strong> Dobbeltklik på et trin for at redigere det. Dine arbejdsplaner gemmes automatisk i denne browser.</span></div>
+            <div className="tip"><CheckCircle2 size={18} /><span><strong>Tip:</strong> Klik på et trin for at redigere det. Dine arbejdsplaner gemmes automatisk i denne browser.</span></div>
           </div>}
         </section>
       </main>
-      {isAdding && <div className="modal-backdrop" onMouseDown={() => setIsAdding(false)}><form className="modal" onSubmit={saveTask} onMouseDown={event => event.stopPropagation()}><div className="modal-header"><div><span className="eyebrow">Ny arbejdsplan</span><h3>Opret en opgave</h3></div><button type="button" className="icon-button" onClick={() => setIsAdding(false)}><X size={19} /></button></div><label>Opgavens navn<input autoFocus value={newTask.title} onChange={event => setNewTask({ ...newTask, title: event.target.value })} placeholder="f.eks. Udskift kobling" /></label><label>Kategori<input value={newTask.category} onChange={event => setNewTask({ ...newTask, category: event.target.value })} placeholder="f.eks. Drivlinje" /></label><div className="modal-actions"><button type="button" className="outline-button" onClick={() => setIsAdding(false)}>Annullér</button><button className="add-button" type="submit">Opret arbejdsplan</button></div></form></div>}
+      {isAdding && <div className="modal-backdrop" onMouseDown={() => setIsAdding(false)}><form className="modal" onSubmit={saveTask} onMouseDown={event => event.stopPropagation()}><div className="modal-header"><div><span className="eyebrow">Ny arbejdsplan</span><h3>Opret en opgave</h3></div><button type="button" className="icon-button" onClick={() => setIsAdding(false)}><X size={19} /></button></div><label>Opgavens navn<input autoFocus value={newTask.title} onChange={event => setNewTask({ ...newTask, title: event.target.value })} placeholder="f.eks. Udskift kobling" /></label><label>Kategori<select value={newTask.category} onChange={event => setNewTask({ ...newTask, category: event.target.value })}>{categories.map(category => <option key={category} value={category}>{category}</option>)}</select></label><div className="modal-actions"><button type="button" className="outline-button" onClick={() => setIsAdding(false)}>Annullér</button><button className="add-button" type="submit">Opret arbejdsplan</button></div></form></div>}
+      {isManagingCategories && <div className="modal-backdrop" onMouseDown={() => setIsManagingCategories(false)}><section className="modal category-modal" role="dialog" aria-modal="true" aria-labelledby="categories-heading" onMouseDown={event => event.stopPropagation()}><div className="modal-header"><div><span className="eyebrow">Arbejdsplaner</span><h3 id="categories-heading">Administrér kategorier</h3></div><button type="button" className="icon-button" aria-label="Luk" onClick={() => setIsManagingCategories(false)}><X size={19} /></button></div><form className="category-form" onSubmit={addCategory}><label htmlFor="new-category">Tilføj kategori</label><div><input id="new-category" autoFocus value={categoryDraft} onChange={event => setCategoryDraft(event.target.value)} placeholder="f.eks. Elektronik" /><button className="add-button" type="submit" disabled={!categoryDraft.trim() || categories.some(category => category.toLowerCase() === categoryDraft.trim().toLowerCase())}><Plus size={16} /> Tilføj</button></div></form><div className="category-list">{categories.map(category => { const taskCount = tasks.filter(task => task.category === category).length; return <div className="category-item" key={category}><span>{category}<small>{taskCount ? `${taskCount} arbejdsplan${taskCount === 1 ? '' : 'er'}` : 'Ingen arbejdsplaner'}</small></span><button className="step-delete" disabled={taskCount > 0} onClick={() => deleteCategory(category)} aria-label={`Slet kategorien ${category}`} title={taskCount ? 'Flyt arbejdsplanerne først' : 'Slet kategori'}><Trash2 size={16} /></button></div> })}</div><p className="category-help">Kategorier med arbejdsplaner kan ikke slettes. Flyt først planerne til en anden kategori.</p></section></div>}
     </div>
   )
 }
