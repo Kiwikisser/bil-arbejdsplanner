@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  Check, CheckCircle2, GripVertical, ListChecks, MoreHorizontal, Pencil, Plus,
+  Check, CheckCircle2, GripVertical, IndentDecrease, IndentIncrease, ListChecks, MoreHorizontal, Pencil, Plus,
   Search, Settings2, StickyNote, Trash2, Upload, Download, Wrench, X
 } from 'lucide-react'
 import './styles.css'
@@ -70,6 +70,25 @@ const formatTaskUpdated = task => {
   return Number.isNaN(date.getTime())
     ? task.updated || '—'
     : date.toLocaleDateString('da-DK', { day: 'numeric', month: 'short' })
+}
+const getStepGroups = steps => {
+  const stepsById = new Map(steps.map(step => [step.id, step]))
+  const roots = steps.filter(step => {
+    if (!step.parentId) return true
+    const parent = stepsById.get(step.parentId)
+    return !parent || Boolean(parent.parentId)
+  })
+  const rootIds = new Set(roots.map(step => step.id))
+  const children = new Map(roots.map(step => [step.id, []]))
+
+  steps.forEach(step => {
+    if (rootIds.has(step.parentId)) children.get(step.parentId).push(step)
+  })
+
+  return roots.map(root => [
+    root.parentId ? { ...root, parentId: undefined } : root,
+    ...children.get(root.id)
+  ])
 }
 
 function App() {
@@ -184,31 +203,84 @@ function App() {
   const filteredNotes = useMemo(() => notes.filter(note => note.text.toLowerCase().includes(noteQuery.trim().toLowerCase())), [notes, noteQuery])
   const completed = selected?.steps.filter(step => step.done).length || 0
   const progress = selected?.steps.length ? Math.round((completed / selected.steps.length) * 100) : 0
+  const stepGroups = selected ? getStepGroups(selected.steps) : []
+  const visibleSteps = stepGroups.flat()
 
   const updateSelected = (change) => setTasks(current => current.map(task => task.id === selected.id ? { ...task, ...change, updatedAt: new Date().toISOString() } : task))
   const toggleStep = id => updateSelected({ steps: selected.steps.map(step => step.id === id ? { ...step, done: !step.done } : step) })
   const resetChecked = () => updateSelected({ steps: selected.steps.map(step => ({ ...step, done: false })) })
-  const deleteStep = id => updateSelected({ steps: selected.steps.filter(step => step.id !== id) })
+  const deleteStep = id => updateSelected({
+    steps: selected.steps
+      .filter(step => step.id !== id)
+      .map(step => step.parentId === id ? { ...step, parentId: undefined } : step)
+  })
   const addStep = () => updateSelected({ steps: [...selected.steps, { id: makeId(), text: 'New step', done: false, note: '' }] })
   const addStepBelow = id => {
-    const index = selected.steps.findIndex(step => step.id === id)
+    const index = visibleSteps.findIndex(step => step.id === id)
     if (index === -1) return
-    const step = { id: makeId(), text: '', done: false, note: '' }
-    updateSelected({ steps: [...selected.steps.slice(0, index + 1), step, ...selected.steps.slice(index + 1)] })
+    const currentStep = visibleSteps[index]
+    const step = { id: makeId(), text: '', done: false, note: '', ...(currentStep.parentId ? { parentId: currentStep.parentId } : {}) }
+    updateSelected({ steps: [...visibleSteps.slice(0, index + 1), step, ...visibleSteps.slice(index + 1)] })
     setEditingStep(step.id)
+  }
+  const indentStep = id => {
+    const groupIndex = stepGroups.findIndex(([root]) => root.id === id)
+    if (groupIndex <= 0) return
+    const parentId = stepGroups[groupIndex - 1][0].id
+    const substepIds = new Set(stepGroups[groupIndex].slice(1).map(step => step.id))
+    updateSelected({
+      steps: selected.steps.map(step => {
+        if (step.id === id) return { ...step, parentId }
+        if (!substepIds.has(step.id)) return step
+        const rootStep = { ...step }
+        delete rootStep.parentId
+        return rootStep
+      })
+    })
+  }
+  const outdentStep = id => {
+    updateSelected({
+      steps: selected.steps.map(step => {
+        if (step.id !== id || !step.parentId) return step
+        const rootStep = { ...step }
+        delete rootStep.parentId
+        return rootStep
+      })
+    })
   }
   const reorderSteps = (sourceId, targetId, position) => {
     if (!sourceId || sourceId === targetId) return
     setTasks(current => current.map(task => {
       if (task.id !== selected.id) return task
-      const steps = [...task.steps]
-      const sourceIndex = steps.findIndex(step => step.id === sourceId)
-      const targetIndex = steps.findIndex(step => step.id === targetId)
-      if (sourceIndex === -1 || targetIndex === -1) return task
-      const [movedStep] = steps.splice(sourceIndex, 1)
-      const adjustedTargetIndex = steps.findIndex(step => step.id === targetId)
-      steps.splice(adjustedTargetIndex + (position === 'after' ? 1 : 0), 0, movedStep)
-      return { ...task, steps, updatedAt: new Date().toISOString() }
+      const groups = getStepGroups(task.steps)
+      const sourceGroupIndex = groups.findIndex(group => group.some(step => step.id === sourceId))
+      const targetGroupIndex = groups.findIndex(group => group.some(step => step.id === targetId))
+      if (sourceGroupIndex === -1 || targetGroupIndex === -1) return task
+
+      const sourceGroup = groups[sourceGroupIndex]
+      const targetGroup = groups[targetGroupIndex]
+      const sourceIndex = sourceGroup.findIndex(step => step.id === sourceId)
+      const targetIndex = targetGroup.findIndex(step => step.id === targetId)
+      if (sourceGroupIndex === targetGroupIndex && sourceIndex === 0) return task
+
+      if (sourceIndex > 0 && sourceGroupIndex === targetGroupIndex) {
+        if (targetIndex === 0) return task
+        const [movedStep] = sourceGroup.splice(sourceIndex, 1)
+        const targetStepIndex = sourceGroup.findIndex(step => step.id === targetId)
+        const insertIndex = targetStepIndex + (position === 'after' ? 1 : 0)
+        sourceGroup.splice(insertIndex, 0, movedStep)
+      } else if (sourceIndex > 0) {
+        const [movedStep] = sourceGroup.splice(sourceIndex, 1)
+        const rootStep = { ...movedStep }
+        delete rootStep.parentId
+        groups.splice(targetGroupIndex + (position === 'after' ? 1 : 0), 0, [rootStep])
+      } else {
+        const [movedGroup] = groups.splice(sourceGroupIndex, 1)
+        const adjustedTargetIndex = groups.findIndex(group => group.some(step => step.id === targetId))
+        groups.splice(adjustedTargetIndex + (position === 'after' ? 1 : 0), 0, movedGroup)
+      }
+
+      return { ...task, steps: groups.flat(), updatedAt: new Date().toISOString() }
     }))
   }
   const saveTask = (event) => {
@@ -309,29 +381,47 @@ function App() {
             <div className="steps-header"><div><h3>Trinplan</h3><p>Følg punkterne i rækkefølge. Du kan tilføje noter til hvert trin.</p></div><div className="step-actions"><button className="outline-button" onClick={resetChecked} disabled={completed === 0}><Check size={16} /> Nulstil markerede</button><button className="outline-button" onClick={addStep}><Plus size={17} /> Tilføj trin</button></div></div>
             <div className="steps-list">
               {selected.steps.length === 0 && <div className="empty-steps"><ListChecks size={30} /><strong>Din plan er tom</strong><span>Tilføj det første trin for at opbygge arbejdsplanen.</span><button className="add-button" onClick={addStep}><Plus size={17} /> Tilføj første trin</button></div>}
-              {selected.steps.map((step, index) => <div className={`step-row${step.done ? ' done' : ''}${dropTarget?.id === step.id ? ` drop-${dropTarget.position}` : ''}`} key={step.id} onDragOver={event => {
-                if (!draggedStepId || draggedStepId === step.id) return
-                event.preventDefault()
-                event.dataTransfer.dropEffect = 'move'
-                const position = event.clientY < event.currentTarget.getBoundingClientRect().top + event.currentTarget.offsetHeight / 2 ? 'before' : 'after'
-                setDropTarget(current => current?.id === step.id && current.position === position ? current : { id: step.id, position })
-              }} onDrop={event => {
-                event.preventDefault()
-                const sourceId = event.dataTransfer.getData('text/plain') || draggedStepId
-                const position = event.clientY < event.currentTarget.getBoundingClientRect().top + event.currentTarget.offsetHeight / 2 ? 'before' : 'after'
-                reorderSteps(sourceId, step.id, position)
-                setDraggedStepId(null)
-                setDropTarget(null)
-              }}>
-                <div className="drag" draggable onDragStart={event => {
-                  event.stopPropagation()
-                  event.dataTransfer.effectAllowed = 'move'
-                  event.dataTransfer.setData('text/plain', step.id)
-                  setDraggedStepId(step.id)
-                }} onDragEnd={() => { setDraggedStepId(null); setDropTarget(null) }} aria-label={`Drag to reorder step ${index + 1}`}><GripVertical size={18} /></div><button className={step.done ? 'check checked' : 'check'} aria-label={`Mark step ${index + 1} ${step.done ? 'incomplete' : 'complete'}`} onClick={() => toggleStep(step.id)}>{step.done && <Check size={14} strokeWidth={3} />}</button><div className="step-body"><div className="step-main"><span className="step-number">{String(index + 1).padStart(2, '0')}</span>{editingStep === step.id ? <input autoFocus className="step-edit" value={step.text} onChange={event => updateSelected({ steps: selected.steps.map(item => item.id === step.id ? { ...item, text: event.target.value } : item) })} onBlur={() => setEditingStep(current => current === step.id ? null : current)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addStepBelow(step.id) } }} /> : <button className="step-text" onClick={() => setEditingStep(step.id)}>{step.text}</button>}<button className="step-delete" onClick={() => deleteStep(step.id)} aria-label="Delete step"><X size={16} /></button></div>{step.note && <div className="step-note">{step.note}</div>}</div>
-              </div>)}
+              {visibleSteps.map((step, index) => {
+                const groupIndex = stepGroups.findIndex(([root]) => root.id === step.id)
+                const hasSubsteps = groupIndex >= 0 && stepGroups[groupIndex].length > 1
+                const canIndent = groupIndex > 0
+                const isLastSubstep = Boolean(step.parentId && visibleSteps[index + 1]?.parentId !== step.parentId)
+                return <div className={`step-row${step.parentId ? ' substep' : ''}${isLastSubstep ? ' substep-last' : ''}${step.done ? ' done' : ''}${dropTarget?.id === step.id ? ` drop-${dropTarget.position}` : ''}`} key={step.id} onDragOver={event => {
+                  if (!draggedStepId || draggedStepId === step.id) return
+                  event.preventDefault()
+                  event.dataTransfer.dropEffect = 'move'
+                  const position = event.clientY < event.currentTarget.getBoundingClientRect().top + event.currentTarget.offsetHeight / 2 ? 'before' : 'after'
+                  setDropTarget(current => current?.id === step.id && current.position === position ? current : { id: step.id, position })
+                }} onDrop={event => {
+                  event.preventDefault()
+                  const sourceId = event.dataTransfer.getData('text/plain') || draggedStepId
+                  const position = event.clientY < event.currentTarget.getBoundingClientRect().top + event.currentTarget.offsetHeight / 2 ? 'before' : 'after'
+                  reorderSteps(sourceId, step.id, position)
+                  setDraggedStepId(null)
+                  setDropTarget(null)
+                }}>
+                  <div className="drag" draggable onDragStart={event => {
+                    event.stopPropagation()
+                    event.dataTransfer.effectAllowed = 'move'
+                    event.dataTransfer.setData('text/plain', step.id)
+                    setDraggedStepId(step.id)
+                  }} onDragEnd={() => { setDraggedStepId(null); setDropTarget(null) }} aria-label={`Drag to reorder step ${index + 1}`}><GripVertical size={18} /></div>
+                  <button className={step.done ? 'check checked' : 'check'} aria-label={`Mark step ${index + 1} ${step.done ? 'incomplete' : 'complete'}`} onClick={() => toggleStep(step.id)}>{step.done && <Check size={14} strokeWidth={3} />}</button>
+                  <div className="step-body">
+                    <div className="step-main">
+                      <span className="step-number">{String(index + 1).padStart(2, '0')}</span>
+                      <button type="button" className="step-structure" disabled={!step.parentId && !canIndent} title={step.parentId ? 'Gør til hovedtrin' : hasSubsteps ? 'Gør til undertrin; nuværende undertrin bliver hovedtrin' : canIndent ? 'Gør til undertrin af trinnet ovenfor' : 'Der er ikke et trin ovenfor'} aria-label={step.parentId ? `Gør trin ${index + 1} til hovedtrin` : `Gør trin ${index + 1} til undertrin`} onClick={() => step.parentId ? outdentStep(step.id) : indentStep(step.id)}>
+                        {step.parentId ? <IndentDecrease size={17} /> : <IndentIncrease size={17} />}
+                      </button>
+                      {editingStep === step.id ? <input autoFocus className="step-edit" value={step.text} onChange={event => updateSelected({ steps: selected.steps.map(item => item.id === step.id ? { ...item, text: event.target.value } : item) })} onBlur={() => setEditingStep(current => current === step.id ? null : current)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addStepBelow(step.id) } }} /> : <button className="step-text" onClick={() => setEditingStep(step.id)}>{step.text}</button>}
+                      <button className="step-delete" onClick={() => deleteStep(step.id)} aria-label="Delete step"><X size={16} /></button>
+                    </div>
+                    {step.note && <div className="step-note">{step.note}</div>}
+                  </div>
+                </div>
+              })}
             </div>
-            <div className="tip"><CheckCircle2 size={18} /><span><strong>Tip:</strong> Klik på et trin for at redigere det. Dine arbejdsplaner gemmes automatisk i denne browser.</span></div>
+            <div className="tip"><CheckCircle2 size={18} /><span><strong>Tip:</strong> Klik på et trin for at redigere det. Brug indrykningsikonet til at lave undertrin; træk et hovedtrin for at flytte hele gruppen.</span></div>
           </div>}
         </section>
       </main>

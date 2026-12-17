@@ -416,3 +416,48 @@ body {
     gap: 0.5rem;
   }
 }
+
+.step-row.substep {
+  --step-indent: 2rem;
+  padding-left: var(--step-indent);
+  border-bottom-color: transparent;
+  background-image:
+    linear-gradient(to right, transparent 0, transparent var(--step-indent), var(--line) var(--step-indent)),
+    linear-gradient(to right, transparent 0, transparent var(--step-indent), #171916 var(--step-indent));
+  background-size: 100% 1px, 100% 100%;
+  background-position: left bottom, left top;
+  background-repeat: no-repeat;
+}
+
+.step-row.substep-last {
+  border-bottom-color: var(--line);
+  background-image: linear-gradient(to right, transparent 0, transparent var(--step-indent), #171916 var(--step-indent));
+  background-size: 100% 100%;
+  background-position: left top;
+}
+
+.step-row > .drag {
+  margin-left: 0.5rem;
+}
+
+.step-structure {
+  display: grid;
+  flex: 0 0 auto;
+  width: 1.8rem;
+  height: 1.8rem;
+  place-items: center;
+  border-radius: 0.3rem;
+  color: #a5a89f;
+}
+
+.step-structure:hover:not(:disabled),
+.step-structure:focus-visible {
+  background: #30332d;
+  color: var(--ink);
+}
+
+.step-structure:disabled {
+  color: #666a61;
+  cursor: not-allowed;
+  opacity: 0.45;
+}
